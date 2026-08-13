@@ -7,8 +7,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/wirelogai/wirelog-cli/internal/client"
 	"github.com/wirelogai/wirelog-cli/internal/config"
 	"github.com/wirelogai/wirelog-cli/internal/output"
+	"golang.org/x/term"
 )
 
 var configCmd = &cobra.Command{
@@ -23,7 +25,7 @@ var configInitCmd = &cobra.Command{
 
 In non-TTY mode, use flags or environment variables:
   WIRELOG_API_KEY=sk_xxx wl config init
-  wl config init --api-key sk_xxx --host https://api.wirelog.ai`,
+  wl config init --api-key sk_xxx --host https://wirelog.example.com`,
 	RunE: runConfigInit,
 }
 
@@ -34,7 +36,7 @@ var configSetCmd = &cobra.Command{
 
 Examples:
   wl config set api-key sk_xxx
-  wl config set host https://api.wirelog.ai`,
+  wl config set host https://wirelog.example.com`,
 	Args: cobra.ExactArgs(2),
 	RunE: runConfigSet,
 }
@@ -93,8 +95,7 @@ func runConfigInit(_ *cobra.Command, _ []string) error {
 			existing = " [" + config.MaskKey(cfg.APIKey) + "]"
 		}
 		fmt.Fprintf(os.Stderr, "API key%s: ", existing)
-		input, _ := reader.ReadString('\n')
-		input = strings.TrimSpace(input)
+		input := readSecret(reader)
 		if input != "" {
 			apiKey = input
 		} else {
@@ -103,22 +104,25 @@ func runConfigInit(_ *cobra.Command, _ []string) error {
 	}
 
 	if host == "" {
-		existing := config.DefaultHost
+		existing := ""
 		if cfg.Host != "" {
-			existing = cfg.Host
+			existing = " [" + output.EscapeTerminal(cfg.Host) + "]"
 		}
-		fmt.Fprintf(os.Stderr, "Host [%s]: ", existing)
+		fmt.Fprintf(os.Stderr, "WireLog server URL%s: ", existing)
 		input, _ := reader.ReadString('\n')
 		input = strings.TrimSpace(input)
 		if input != "" {
 			host = input
 		} else {
-			host = existing
+			host = cfg.Host
 		}
 	}
 
 	if apiKey == "" {
 		return fmt.Errorf("API key is required. Get one from your WireLog dashboard")
+	}
+	if host == "" {
+		return errNoHost
 	}
 
 	cfg.APIKey = apiKey
@@ -133,9 +137,7 @@ func runConfigInit(_ *cobra.Command, _ []string) error {
 	stderr("Config saved to %s", config.GlobalPath())
 	stderr("Testing connection...")
 
-	testClient := newClientNoAuth()
-	testClient.BaseURL = strings.TrimRight(host, "/")
-	testClient.APIKey = apiKey
+	testClient := client.New(strings.TrimRight(host, "/"), "", version, flagTimeout)
 
 	ctx, cancel := cmdContext()
 	defer cancel()
@@ -187,9 +189,9 @@ func runConfigGet(_ *cobra.Command, args []string) error {
 
 	switch args[0] {
 	case "api-key":
-		fmt.Println(config.MaskKey(cfg.APIKey))
+		fmt.Println(output.EscapeTerminal(config.MaskKey(cfg.APIKey)))
 	case "host":
-		fmt.Println(cfg.Host)
+		fmt.Println(output.EscapeTerminal(hostOrNotSet(cfg.Host)))
 	default:
 		return fmt.Errorf("unknown config key %q. Valid keys: api-key, host", args[0])
 	}
@@ -208,13 +210,32 @@ func runConfigList(_ *cobra.Command, _ []string) error {
 		})
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "  api-key:  %s (%s)\n", config.MaskKey(cfg.APIKey), cfg.Source)
-	_, _ = fmt.Fprintf(os.Stdout, "  host:     %s\n", cfg.Host)
-	_, _ = fmt.Fprintf(os.Stdout, "  config:   %s\n", config.GlobalPath())
+	_, _ = fmt.Fprintf(os.Stdout, "  api-key:  %s (%s)\n", output.EscapeTerminal(config.MaskKey(cfg.APIKey)), output.EscapeTerminal(cfg.Source))
+	_, _ = fmt.Fprintf(os.Stdout, "  host:     %s\n", output.EscapeTerminal(hostOrNotSet(cfg.Host)))
+	_, _ = fmt.Fprintf(os.Stdout, "  config:   %s\n", output.EscapeTerminal(config.GlobalPath()))
 	return nil
+}
+
+func hostOrNotSet(host string) string {
+	if host == "" {
+		return "(not set)"
+	}
+	return host
 }
 
 func runConfigPath(_ *cobra.Command, _ []string) error {
 	fmt.Println(config.GlobalPath())
 	return nil
+}
+
+// readSecret reads a line, without showing it when it is typed at a terminal.
+func readSecret(reader *bufio.Reader) string {
+	stdin := int(os.Stdin.Fd())
+	if term.IsTerminal(stdin) {
+		typed, _ := term.ReadPassword(stdin)
+		fmt.Fprintln(os.Stderr)
+		return strings.TrimSpace(string(typed))
+	}
+	line, _ := reader.ReadString('\n')
+	return strings.TrimSpace(line)
 }

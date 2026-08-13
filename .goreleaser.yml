@@ -26,6 +26,10 @@ archives:
       - goos: windows
         formats: [zip]
     name_template: "wl_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - THIRD_PARTY_NOTICES.txt
 
 checksum:
   name_template: checksums.txt
@@ -42,6 +46,7 @@ brews:
     description: "WireLog CLI — headless analytics for agents and LLMs"
     install: |
       bin.install "wl"
+      doc.install "LICENSE", "THIRD_PARTY_NOTICES.txt"
     test: |
       system bin/"wl", "version"
 
@@ -49,4 +54,9 @@ nfpms:
   - formats: [deb, rpm, apk]
     homepage: https://wirelog.ai
     description: "WireLog CLI — headless analytics for agents and LLMs"
-    maintainer: "WireLog <support@wirelog.ai>"
+    maintainer: "WireLog <hello@wirelog.ai>"
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/wl/LICENSE
+      - src: THIRD_PARTY_NOTICES.txt
+        dst: /usr/share/doc/wl/THIRD_PARTY_NOTICES.txt

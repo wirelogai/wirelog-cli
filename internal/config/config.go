@@ -8,12 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wirelogai/wirelog-cli/internal/files"
 )
 
 const (
-	// DefaultHost is the default WireLog API host.
-	DefaultHost = "https://api.wirelog.ai"
-
 	envAPIKey = "WIRELOG_API_KEY"
 	envHost   = "WIRELOG_HOST"
 
@@ -31,17 +30,21 @@ type Config struct {
 }
 
 // Resolved holds the final resolved configuration after applying
-// the full precedence chain: flags > env > project-local > global > defaults.
+// the full precedence chain: flags > env > project-local > global.
 type Resolved struct {
-	APIKey string
-	Host   string
-	Source string // description of where the api key came from
+	APIKey                string
+	Host                  string
+	Source                string // description of where the api key came from
+	BlockedProjectHostKey bool
+	// ProjectHostOnly says that only .wirelog.json selects this host. That file is
+	// part of a repository, so its host may only receive a key from the same file.
+	ProjectHostOnly bool
 }
 
 // Resolve builds the final configuration by applying the precedence chain.
 // flagKey and flagHost are values from CLI flags (empty string means not set).
 func Resolve(flagKey, flagHost string) *Resolved {
-	r := &Resolved{Host: DefaultHost}
+	r := &Resolved{}
 
 	// Layer 1: global config file (~/.config/wirelog/config.json)
 	if gc, err := loadFile(GlobalPath()); err == nil {
@@ -61,6 +64,7 @@ func Resolve(flagKey, flagHost string) *Resolved {
 			r.Source = "project config"
 		}
 		if pc.Host != "" {
+			r.ProjectHostOnly = normalizeHost(pc.Host) != normalizeHost(r.Host)
 			r.Host = pc.Host
 		}
 	}
@@ -72,6 +76,7 @@ func Resolve(flagKey, flagHost string) *Resolved {
 	}
 	if v := os.Getenv(envHost); v != "" {
 		r.Host = v
+		r.ProjectHostOnly = false
 	}
 
 	// Layer 4: CLI flags (highest priority)
@@ -81,12 +86,24 @@ func Resolve(flagKey, flagHost string) *Resolved {
 	}
 	if flagHost != "" {
 		r.Host = flagHost
+		r.ProjectHostOnly = false
+	}
+
+	// Never send a credential from elsewhere to a host that a repository chose.
+	if r.ProjectHostOnly && r.Source != "project config" {
+		r.BlockedProjectHostKey = r.APIKey != ""
+		r.APIKey = ""
+		r.Source = ""
 	}
 
 	// Normalize host: strip trailing slash
-	r.Host = strings.TrimRight(r.Host, "/")
+	r.Host = normalizeHost(r.Host)
 
 	return r
+}
+
+func normalizeHost(host string) string {
+	return strings.TrimRight(host, "/")
 }
 
 // Save writes the config to the global config file.
@@ -105,7 +122,12 @@ func Save(cfg *Config) error {
 	}
 	data = append(data, '\n')
 
-	err = os.WriteFile(p, data, 0o600)
+	// Write through a link, such as one into a folder of dotfiles.
+	target, err := filepath.EvalSymlinks(p)
+	if err == nil {
+		p = target
+	}
+	err = files.WritePrivate(p, data)
 	if err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
@@ -154,7 +176,7 @@ func MaskKey(key string) string {
 		return "(not set)"
 	}
 	if len(key) <= 8 {
-		return key[:2] + "****"
+		return "****"
 	}
 	// Show prefix (e.g., "sk_") and last 4 chars
 	prefixEnd := 3

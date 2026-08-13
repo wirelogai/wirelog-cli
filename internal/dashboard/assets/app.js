@@ -1461,17 +1461,63 @@
     };
   }
 
+  // funnelReached counts who reached at least each step. A funnel answers with each
+  // user's furthest step, so whoever got further is added to the steps before it.
+  function funnelReached(resp) {
+    const steps = (resp.metadata && resp.metadata.funnel_steps) || [];
+    const groupCols = (resp.columns || []).filter(col => col !== "level" && col !== "users");
+    const groups = new Map();
+    for (const row of resp.rows || []) {
+      const name = groupCols.map(col => formatValue(row[col], col) || "none").join(" / ");
+      if (!groups.has(name)) groups.set(name, steps.map(() => 0));
+      groups.get(name).forEach((_, i, reached) => {
+        if (i < Number(row.level)) reached[i] += Number(row.users) || 0;
+      });
+    }
+    return {steps: steps, groups: [...groups].map(([name, reached]) => ({name, reached})).sort((a, b) => b.reached[0] - a.reached[0])};
+  }
+
   function funnelOption(series, card) {
     const resp = firstResponse(series);
+    const funnel = funnelReached(resp);
+    if (funnel.steps.length && funnel.groups.some(group => group.name)) return funnelGroupsOption(funnel);
     const rows = resp.rows || [];
-    const cols = resp.columns || [];
     const nameCol = axisColumn(resp, optionString(card, "x"));
     const valueCol = valueColumn(resp, nameCol, optionString(card, "y"));
+    const reached = funnel.groups.length ? funnel.groups[0].reached : [];
+    const data = funnel.steps.length
+      ? funnel.steps.map((step, i) => ({name: step, value: reached[i] || 0}))
+      : rows.map(r => ({name: formatValue(r[nameCol], nameCol), value: Number(r[valueCol]) || 0}));
     return {
       backgroundColor: "#000",
       color: ["#00ff88", "#ffffff", "#7a8a7a", "#ff6b6b"],
       tooltip: chartTooltip("item"),
-      series: [{type: "funnel", left: "8%", top: 10, bottom: 10, width: "84%", label: {color: "#fff"}, data: rows.map(r => ({name: formatValue(r[nameCol], nameCol), value: Number(r[valueCol]) || 0}))}],
+      series: [{type: "funnel", sort: funnel.steps.length ? "none" : "descending", left: "4%", top: 10, bottom: 10, width: "56%", label: {color: "#fff", formatter: point => funnelLabel(point, data[0].value)}, data: data}],
+    };
+  }
+
+  function funnelLabel(point, first) {
+    const share = first ? " (" + Math.round(100 * point.value / first) + "%)" : "";
+    return compactSeriesName(point.name) + "\n" + formatValue(point.value, "") + share;
+  }
+
+  // A user can be in more than one group, so the groups stand side by side.
+  function funnelGroupsOption(funnel) {
+    const most = 8;
+    const groups = funnel.groups.slice(0, most);
+    const rest = funnel.groups.slice(most);
+    if (rest.length) {
+      groups.push({name: rest.length + " more", reached: funnel.steps.map((_, i) => rest.reduce((sum, group) => sum + group.reached[i], 0))});
+    }
+    return {
+      backgroundColor: "transparent",
+      color: chartPalette(),
+      tooltip: chartTooltip("axis", {type: "category", labels: {}}),
+      grid: {left: 8, right: 30, top: 12, bottom: 42, containLabel: true},
+      xAxis: {type: "category", data: funnel.steps, axisLabel: {color: "#7b8378", fontSize: 11, interval: funnel.steps.length > 6 ? "auto" : 0, width: 90, overflow: "truncate"}, axisLine: {show: false}, axisTick: {show: false}},
+      yAxis: {type: "value", axisLabel: {color: "#7b8378", fontSize: 11}, splitLine: {lineStyle: {color: "#182019"}}},
+      legend: {type: "scroll", bottom: 2, itemWidth: 10, itemHeight: 10, textStyle: {color: "#7b8378", fontSize: 11}, formatter: name => compactSeriesName(name)},
+      series: groups.map(group => ({type: "bar", name: group.name, data: group.reached, barMaxWidth: 36})),
     };
   }
 

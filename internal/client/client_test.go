@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,113 @@ func TestSyncDashboardUsesCredentialScopedRoute(t *testing.T) {
 	if !result.Changed || result.Dashboard.Version != 2 {
 		t.Fatalf("unexpected result %#v", result)
 	}
+}
+
+func TestHealthNeverSendsAPIKey(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if got := r.Header.Get("X-API-Key"); got != "" {
+			t.Errorf("health request sent API key %q", got)
+		}
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte("ok"))
+		case "/readyz":
+			_, _ = w.Write([]byte("ready"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "ak_must_not_be_sent", "test", 5*time.Second)
+	status, err := c.Health(context.Background())
+	if err != nil {
+		t.Fatalf("health: %v", err)
+	}
+	if !status.Healthy || requests != 2 {
+		t.Fatalf("status = %+v, requests = %d", status, requests)
+	}
+}
+
+func TestClientRejectsCrossOriginRedirectWithAPIKey(t *testing.T) {
+	targetRequests := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetRequests++
+		if got := r.Header.Get("X-API-Key"); got != "" {
+			t.Errorf("redirect target received API key %q", got)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/stolen", http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+
+	c := New(source.URL, "ak_must_not_be_forwarded", "test", 5*time.Second)
+	resp, err := c.doRaw(context.Background(), http.MethodGet, "/redirect", nil)
+	closeBody(resp)
+	if err == nil || !errors.Is(err, errCrossOriginRedirect) {
+		t.Fatalf("cross-origin redirect error = %v", err)
+	}
+	if targetRequests != 0 {
+		t.Fatalf("cross-origin redirect reached target %d times", targetRequests)
+	}
+}
+
+func TestHealthAllowsCredentialFreeCrossOriginRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("X-API-Key"); got != "" {
+			t.Errorf("redirected health request sent API key %q", got)
+		}
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte("ok"))
+		case "/readyz":
+			_, _ = w.Write([]byte("ready"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+
+	c := New(source.URL, "ak_must_not_be_sent", "test", 5*time.Second)
+	status, err := c.Health(context.Background())
+	if err != nil {
+		t.Fatalf("health through redirect: %v", err)
+	}
+	if !status.Healthy {
+		t.Fatalf("redirected health status = %+v", status)
+	}
+}
+
+func TestClientAllowsSameOriginRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/final", http.StatusTemporaryRedirect)
+			return
+		}
+		if got := r.Header.Get("X-API-Key"); got != "sk_expected" {
+			t.Errorf("same-origin redirect key = %q", got)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "sk_expected", "test", 5*time.Second)
+	resp, err := c.doRaw(context.Background(), http.MethodGet, "/redirect", nil)
+	if err != nil {
+		t.Fatalf("same-origin redirect: %v", err)
+	}
+	closeBody(resp)
 }
 
 func TestRetryOn5xxThenSucceed(t *testing.T) {
@@ -267,5 +375,68 @@ func TestIsRetryableStatus(t *testing.T) {
 		if got := isRetryableStatus(c.status); got != c.want {
 			t.Errorf("isRetryableStatus(%d) = %v, want %v", c.status, got, c.want)
 		}
+	}
+}
+
+func TestGDPRKeepsTheUserIDWhole(t *testing.T) {
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+		_, _ = w.Write([]byte(`{"status":"deleted","count":3}`))
+	}))
+	defer server.Close()
+	c := New(server.URL, "sk_test", "test", time.Second)
+	for _, userID := range []string{"user@example.com", "org/1", "abc?x", "a+b", "a b", "100%", "%40", "a#b"} {
+		result, err := c.GDPRDelete(context.Background(), userID)
+		if err != nil || result.Count != 3 {
+			t.Fatalf("delete %q: %+v, %v", userID, result, err)
+		}
+		if want := "/api/gdpr/users/" + userID; got != want {
+			t.Errorf("deleted %q, want %q", got, want)
+		}
+		body, err := c.GDPRExport(context.Background(), userID)
+		if err != nil {
+			t.Fatalf("export %q: %v", userID, err)
+		}
+		_ = body.Close()
+		if want := "/api/gdpr/users/" + userID + "/export"; got != want {
+			t.Errorf("exported %q, want %q", got, want)
+		}
+	}
+}
+
+func TestEveryCallRefusesAnEndlessAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		block := bytes.Repeat([]byte("x"), 1<<20)
+		block[0] = '"' // valid JSON as far as it goes
+		for range maxAnswer>>20 + 1 {
+			_, err := w.Write(block)
+			if err != nil {
+				return
+			}
+			block[0] = 'x'
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "sk_test", "test", time.Minute)
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"Query":           func() error { _, _, err := c.Query(ctx, "* | count", "", 0, 0); return err },
+		"QueryJSON":       func() error { _, err := c.QueryJSON(ctx, "* | count", 0, 0); return err },
+		"Track":           func() error { _, err := c.Track(ctx, nil); return err },
+		"ListProjects":    func() error { _, err := c.ListProjects(ctx); return err },
+		"CreateProject":   func() error { _, err := c.CreateProject(ctx, "p"); return err },
+		"GetProject":      func() error { _, err := c.GetProject(ctx, "p"); return err },
+		"RotateSecretKey": func() error { _, err := c.RotateSecretKey(ctx, "p"); return err },
+		"GetProjectUsage": func() error { _, err := c.GetProjectUsage(ctx, "p", "", ""); return err },
+		"DoJSON":          func() error { return c.DoJSON(ctx, http.MethodGet, "/", nil, new(any)) },
+	} {
+		if err := call(); !errors.Is(err, errAnswerTooLarge) {
+			t.Errorf("%s: error = %v, want %v", name, err, errAnswerTooLarge)
+		}
+	}
+	status, err := c.Health(ctx)
+	if err != nil || len(status.Health) > maxErrorBody || len(status.Ready) > maxErrorBody {
+		t.Errorf("health answers of %d and %d bytes, error %v", len(status.Health), len(status.Ready), err)
 	}
 }

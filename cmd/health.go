@@ -27,7 +27,10 @@ func init() {
 }
 
 func runHealth(_ *cobra.Command, _ []string) error {
-	c := newClientNoAuth()
+	c, err := newClientNoAuth()
+	if err != nil {
+		return err
+	}
 
 	ctx, cancel := cmdContext()
 	defer cancel()
@@ -56,9 +59,9 @@ func runHealth(_ *cobra.Command, _ []string) error {
 		return output.WarnText("✗", flagNoColor)
 	}
 
-	_, _ = fmt.Fprintf(os.Stdout, "  %s API         %s\n", checkMark(status.Health == "ok" || status.Ready == "ready"), output.DimText(cfg.Host, flagNoColor))
-	_, _ = fmt.Fprintf(os.Stdout, "  %s Health      %s\n", checkMark(status.Health == "ok"), status.Health)
-	_, _ = fmt.Fprintf(os.Stdout, "  %s Ready       %s\n", checkMark(status.Ready == "ready"), status.Ready)
+	_, _ = fmt.Fprintf(os.Stdout, "  %s API         %s\n", checkMark(status.Health == "ok" || status.Ready == "ready"), output.DimText(output.EscapeTerminal(cfg.Host), flagNoColor))
+	_, _ = fmt.Fprintf(os.Stdout, "  %s Health      %s\n", checkMark(status.Health == "ok"), output.EscapeTerminal(status.Health))
+	_, _ = fmt.Fprintf(os.Stdout, "  %s Ready       %s\n", checkMark(status.Ready == "ready"), output.EscapeTerminal(status.Ready))
 
 	return nil
 }

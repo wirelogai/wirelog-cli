@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,6 +170,7 @@ type Card struct {
 
 var (
 	errEmptyDashboard = errors.New("empty dashboard")
+	errAnchors        = errors.New("dashboard YAML cannot use anchors (&name) or aliases (*name); write the value out where it is used")
 	nameRE            = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	fieldNameRE       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*$`)
 	optionValueRE     = regexp.MustCompile(`^[A-Za-z0-9_./:@+-]+$`)
@@ -189,6 +191,14 @@ func Load(r io.Reader) (*Dashboard, []byte, error) {
 	}
 	if len(bytes.TrimSpace(src)) == 0 {
 		return nil, nil, errEmptyDashboard
+	}
+	var document yaml.Node
+	err = yaml.Unmarshal(src, &document)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse dashboard YAML: %w", err)
+	}
+	if usesAnchors(&document) {
+		return nil, nil, errAnchors
 	}
 	var d Dashboard
 	decoder := yaml.NewDecoder(bytes.NewReader(src))
@@ -225,6 +235,12 @@ func Marshal(d *Dashboard) ([]byte, error) {
 		return nil, fmt.Errorf("marshal dashboard YAML: %w", err)
 	}
 	return out, nil
+}
+
+// usesAnchors reports whether a document names a value to repeat it. A small
+// file can stand for gigabytes that way.
+func usesAnchors(node *yaml.Node) bool {
+	return node.Kind == yaml.AliasNode || node.Anchor != "" || slices.ContainsFunc(node.Content, usesAnchors)
 }
 
 // Validate checks schema and semantic constraints.

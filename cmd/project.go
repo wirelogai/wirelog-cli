@@ -21,7 +21,7 @@ var projectCmd = &cobra.Command{
 	Short: "Manage projects (requires ak_ admin key)",
 	Long: `Manage projects via the Admin API.
 
-Requires an org admin key (ak_). Find it in your org settings or dashboard.`,
+Requires the admin key (ak_). Create or rotate it under Settings in the web UI.`,
 }
 
 var projectListCmd = &cobra.Command{
@@ -161,7 +161,6 @@ func runProjectGet(_ *cobra.Command, args []string) error {
 		"ID":         project.ID,
 		"Name":       project.Name,
 		"Public Key": project.PublicKey,
-		"Secret Key": project.SecretKey,
 		"Created":    project.CreatedAt,
 	}
 	return output.PrintSingle(os.Stdout, format, data, flagNoColor)
@@ -184,7 +183,7 @@ func runProjectDelete(_ *cobra.Command, args []string) error {
 	}
 
 	if !projectYes {
-		fmt.Fprintf(os.Stderr, "Delete project %q (%s)? This is permanent.\nType the project name to confirm: ", project.Name, project.ID)
+		fmt.Fprintf(os.Stderr, "Delete project %q (%s)? This is permanent.\nType the project name to confirm: ", project.Name, output.EscapeTerminal(project.ID))
 		reader := bufio.NewReader(os.Stdin)
 		confirm, _ := reader.ReadString('\n')
 		confirm = strings.TrimSpace(confirm)

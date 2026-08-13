@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/wirelogai/wirelog-cli/internal/config"
 	"github.com/wirelogai/wirelog-cli/internal/dashboard"
 	"github.com/wirelogai/wirelog-cli/internal/output"
 )
@@ -33,6 +36,7 @@ var (
 	dashboardVars       []string
 	dashboardSyncID     string
 	dashboardVisibility string
+	dashboardYes        bool
 )
 
 var dashboardCmd = &cobra.Command{
@@ -82,7 +86,19 @@ var dashboardSyncCmd = &cobra.Command{
 	RunE:  runDashboardSync,
 }
 
+var dashboardDeleteCmd = &cobra.Command{
+	Use:   "delete <id>",
+	Short: "Delete a synced dashboard and all its versions",
+	Long: `Delete a dashboard from the authenticated WireLog project. Your YAML file stays.
+
+The id is the YAML id, or the name of the file it was synced from.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runDashboardDelete,
+}
+
 func init() {
+	dashboardDeleteCmd.Flags().BoolVar(&dashboardYes, "yes", false, "Skip confirmation prompt")
+
 	dashboardInitCmd.Flags().StringVarP(&dashboardOutput, "output", "o", "dashboard.yaml", "Output file, or - for stdout")
 	dashboardInitCmd.Flags().BoolVar(&dashboardForce, "force", false, "Overwrite an existing file")
 
@@ -107,9 +123,9 @@ func init() {
 
 	dashboardSyncCmd.Flags().StringVarP(&dashboardFile, "file", "f", "dashboard.yaml", "Dashboard YAML file or directory")
 	dashboardSyncCmd.Flags().StringVar(&dashboardSyncID, "id", "", "Stable dashboard id override for one file")
-	dashboardSyncCmd.Flags().StringVar(&dashboardVisibility, "visibility", "", "Visibility: personal or project (omitted preserves existing visibility)")
+	dashboardSyncCmd.Flags().StringVar(&dashboardVisibility, "visibility", "", "Accepted for older servers; dashboards belong to the project")
 
-	dashboardCmd.AddCommand(dashboardInitCmd, dashboardSchemaCmd, dashboardValidateCmd, dashboardSaveCmd, dashboardRunCmd, dashboardViewCmd, dashboardSyncCmd)
+	dashboardCmd.AddCommand(dashboardInitCmd, dashboardSchemaCmd, dashboardValidateCmd, dashboardSaveCmd, dashboardRunCmd, dashboardViewCmd, dashboardSyncCmd, dashboardDeleteCmd)
 	rootCmd.AddCommand(dashboardCmd)
 }
 
@@ -129,7 +145,11 @@ func runDashboardValidate(_ *cobra.Command, _ []string) error {
 	err = dashboard.Validate(d)
 	if dashboardJSON {
 		if err != nil {
-			_, writeErr := fmt.Fprintf(os.Stdout, `{"ok":false,"error":%q}`+"\n", err.Error())
+			message, encodeErr := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
+			if encodeErr != nil {
+				return fmt.Errorf("encode validation result: %w", encodeErr)
+			}
+			_, writeErr := fmt.Fprintln(os.Stdout, output.EscapeText(string(message)))
 			if writeErr != nil {
 				return fmt.Errorf("write validation result: %w", writeErr)
 			}
@@ -159,20 +179,26 @@ func runDashboardSave(_ *cobra.Command, _ []string) error {
 
 	mode := dashboard.ExportMode(dashboardMode)
 	opts := dashboard.ExportOptions{Mode: mode}
-	c := newClientNoAuth()
-	opts.Host = c.BaseURL
+	c, err := newClientNoAuth()
+	if err != nil {
+		return err
+	}
 	if mode == dashboard.ExportInteractive {
+		if config.Resolve(flagAPIKey, flagHost).ProjectHostOnly {
+			return fmt.Errorf("refusing to put your token in a page that sends it to %s, the host in .wirelog.json; if it is your server, pass --host or set WIRELOG_HOST", c.BaseURL)
+		}
 		token, tokenErr := resolveDashboardToken()
 		if tokenErr != nil {
 			return tokenErr
 		}
+		opts.Host = c.BaseURL
 		opts.Token = token
 		err = dashboard.SaveHTML(context.Background(), nil, d, dashboardOutput, opts)
 		if err != nil {
 			return err
 		}
 		if dashboardOutput != "-" {
-			stderr("warning: interactive dashboard embeds an aat_ token; wrote %s with 0600 permissions", dashboardOutput)
+			stderr("warning: interactive dashboard embeds an aat_ token; wrote %s with owner-only permissions", dashboardOutput)
 		}
 		return nil
 	}
@@ -246,7 +272,7 @@ func runDashboardView(_ *cobra.Command, _ []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	url := "http://" + addr
+	url := server.URL(addr)
 	stderr("dashboard serving %s", url)
 	if dashboardOpen {
 		openBrowser(url)
@@ -310,7 +336,7 @@ func runDashboardSync(_ *cobra.Command, _ []string) error {
 			} else if result.MetadataChanged {
 				status = "visibility-updated"
 			}
-			_, writeErr := fmt.Fprintf(os.Stdout, "%s\t%s\tv%d\t%s\n", result.Dashboard.Key, status, result.Dashboard.Version, result.Dashboard.Visibility)
+			_, writeErr := fmt.Fprintf(os.Stdout, "%s\t%s\tv%d\t%s\n", output.EscapeTerminal(result.Dashboard.Key), status, result.Dashboard.Version, output.EscapeTerminal(result.Dashboard.Visibility))
 			if writeErr != nil {
 				return fmt.Errorf("write dashboard sync result: %w", writeErr)
 			}
@@ -319,6 +345,36 @@ func runDashboardSync(_ *cobra.Command, _ []string) error {
 	if resolveFormat() == output.FormatJSON {
 		return output.PrintRawJSON(os.Stdout, results)
 	}
+	return nil
+}
+
+func runDashboardDelete(_ *cobra.Command, args []string) error {
+	id := args[0]
+	if !dashboard.ValidID(id) {
+		return fmt.Errorf("dashboard id %q must be lowercase kebab-case and at most 63 characters", id)
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	if !dashboardYes {
+		fmt.Fprintf(os.Stderr, "Delete dashboard %s and all its versions?\nType the id to confirm: ", id)
+		confirm, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if strings.TrimSpace(confirm) != id {
+			return fmt.Errorf("confirmation did not match, aborting")
+		}
+	}
+	ctx, cancel := cmdContext()
+	defer cancel()
+	err = c.DeleteDashboard(ctx, id)
+	if err != nil {
+		handleAPIError(err, "dashboard delete")
+		return err
+	}
+	if resolveFormat() == output.FormatJSON {
+		return output.PrintRawJSON(os.Stdout, map[string]any{"status": "deleted", "id": id})
+	}
+	stderr("Deleted dashboard %s", id)
 	return nil
 }
 
@@ -372,19 +428,19 @@ func parseDashboardVars(items []string) (map[string]string, error) {
 
 func renderDashboardRunMarkdown(title string, results []dashboard.CardResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", title)
+	fmt.Fprintf(&b, "# %s\n\n", output.MarkdownText(title))
 	for _, card := range results {
 		if card.Skipped {
 			continue
 		}
-		fmt.Fprintf(&b, "## %s\n\n", card.Title)
+		fmt.Fprintf(&b, "## %s\n\n", output.MarkdownText(card.Title))
 		for _, series := range card.Series {
 			if len(card.Series) > 1 {
-				fmt.Fprintf(&b, "### %s\n\n", series.Name)
+				fmt.Fprintf(&b, "### %s\n\n", output.MarkdownText(series.Name))
 			}
-			fmt.Fprintf(&b, "`%s`\n\n", series.Query)
+			fmt.Fprintf(&b, "`%s`\n\n", output.EscapeTerminal(strings.ReplaceAll(series.Query, "`", "'")))
 			if series.Error != "" {
-				fmt.Fprintf(&b, "Error: %s\n\n", series.Error)
+				fmt.Fprintf(&b, "Error: %s\n\n", output.MarkdownText(series.Error))
 				continue
 			}
 			if series.Response == nil {
@@ -404,7 +460,7 @@ func markdownRows(columns []string, rows []map[string]any) string {
 	}
 	var b strings.Builder
 	for _, col := range columns {
-		fmt.Fprintf(&b, "| %s ", col)
+		fmt.Fprintf(&b, "| %s ", output.MarkdownText(col))
 	}
 	b.WriteString("|\n")
 	for range columns {
@@ -413,7 +469,7 @@ func markdownRows(columns []string, rows []map[string]any) string {
 	b.WriteString("|\n")
 	for _, row := range rows {
 		for _, col := range columns {
-			fmt.Fprintf(&b, "| %v ", row[col])
+			fmt.Fprintf(&b, "| %s ", output.MarkdownText(fmt.Sprint(row[col])))
 		}
 		b.WriteString("|\n")
 	}

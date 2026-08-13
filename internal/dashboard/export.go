@@ -9,6 +9,8 @@ import (
 	"html/template"
 	"os"
 	"strings"
+
+	"github.com/wirelogai/wirelog-cli/internal/files"
 )
 
 // ExportMode controls whether HTML is fixed or live.
@@ -150,13 +152,13 @@ func SaveHTML(ctx context.Context, qc QueryClient, d *Dashboard, output string, 
 		}
 		return nil
 	}
-	perm := os.FileMode(0o644)
+	write := files.Write
 	if opts.Mode == ExportInteractive {
-		perm = 0o600
+		write = files.WritePrivate
 	}
-	err = os.WriteFile(output, html, perm)
+	err = write(output, html)
 	if err != nil {
-		return fmt.Errorf("write dashboard html: %w", err)
+		return fmt.Errorf("save dashboard: %w", err)
 	}
 	return nil
 }

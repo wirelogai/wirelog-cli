@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,9 +16,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wirelogai/wirelog-cli/internal/output"
 )
 
-const dynamicVariableCacheTTL = 30 * time.Second
+const (
+	dynamicVariableCacheTTL = 30 * time.Second
+	maxRequestBytes         = 4 << 20
+)
 
 // Server serves a local editable dashboard.
 type Server struct {
@@ -122,7 +128,38 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	}
 }
 
+// URL returns the address that opens the dashboard in a browser. Without its token
+// the page is refused, because it holds the token that runs queries and saves files,
+// and other users of this computer can reach the port too.
+func (s *Server) URL(addr string) string {
+	return "http://" + addr + "/?token=" + s.Token
+}
+
+// authorizePage reports whether to show the page. The token arrives in the URL once
+// and moves to a cookie. Cookies ignore the port, so each server names its own.
+func (s *Server) authorizePage(w http.ResponseWriter, r *http.Request) bool {
+	name := "wirelog_dashboard_" + s.Token[:8]
+	if s.validToken(r.URL.Query().Get("token")) {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: s.Token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		http.Redirect(w, r, (&url.URL{Path: r.URL.Path}).String(), http.StatusSeeOther)
+		return false
+	}
+	cookie, err := r.Cookie(name)
+	if err != nil || !s.validToken(cookie.Value) {
+		http.Error(w, "open the address that wl dashboard view printed", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func (s *Server) validToken(token string) bool {
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.Token)) == 1
+}
+
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizePage(w, r) {
+		return
+	}
 	id, ok := dashboardIDFromPath(r.URL.Path)
 	if !ok {
 		http.NotFound(w, r)
@@ -425,8 +462,8 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		rec := &loggingResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		fmt.Fprintf(os.Stderr, "dashboard request method=%s path=%s status=%d bytes=%d duration=%s\n",
-			r.Method,
-			r.URL.Path,
+			output.EscapeTerminal(r.Method),
+			output.EscapeTerminal(r.URL.Path),
 			rec.status,
 			rec.bytes,
 			time.Since(started).Round(time.Millisecond),
@@ -471,7 +508,7 @@ func (s *Server) logRun(dashboardID string, results []CardResult, elapsed time.D
 		}
 	}
 	fmt.Fprintf(os.Stderr, "dashboard run dashboard=%s cards=%d series=%d rows=%d errors=%d duration=%s\n",
-		dashboardID,
+		output.EscapeTerminal(dashboardID),
 		cards,
 		seriesCount,
 		rowCount,
@@ -482,7 +519,7 @@ func (s *Server) logRun(dashboardID string, results []CardResult, elapsed time.D
 
 func (s *Server) secure(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-WireLog-Dashboard-Token") != s.Token {
+		if !s.validToken(r.Header.Get("X-WireLog-Dashboard-Token")) {
 			http.Error(w, "dashboard token required", http.StatusForbidden)
 			return
 		}
@@ -492,7 +529,7 @@ func (s *Server) secure(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		referer := r.Header.Get("Referer")
-		if referer != "" && !strings.HasPrefix(referer, localOrigin(r)) {
+		if referer != "" && !strings.HasPrefix(referer, localOrigin(r)+"/") {
 			http.Error(w, "referer not allowed", http.StatusForbidden)
 			return
 		}
@@ -510,6 +547,9 @@ func (s *Server) hostGuard(next http.Handler) http.Handler {
 			http.Error(w, "host not allowed", http.StatusForbidden)
 			return
 		}
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 		next.ServeHTTP(w, r)
 	})
 }

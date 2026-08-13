@@ -21,6 +21,17 @@ func printTable(w io.Writer, headers []string, rows [][]string, noColor bool) er
 	if len(headers) == 0 {
 		return nil
 	}
+	safeHeaders := make([]string, len(headers))
+	for i, header := range headers {
+		safeHeaders[i] = EscapeTerminal(header)
+	}
+	safeRows := make([][]string, len(rows))
+	for i, row := range rows {
+		safeRows[i] = make([]string, len(row))
+		for j, cell := range row {
+			safeRows[i][j] = EscapeTerminal(cell)
+		}
+	}
 
 	termWidth := 120
 	if fd := int(os.Stdout.Fd()); term.IsTerminal(fd) {
@@ -30,12 +41,12 @@ func printTable(w io.Writer, headers []string, rows [][]string, noColor bool) er
 	}
 
 	// Calculate column widths
-	colWidths := make([]int, len(headers))
-	for i, h := range headers {
+	colWidths := make([]int, len(safeHeaders))
+	for i, h := range safeHeaders {
 		colWidths[i] = utf8.RuneCountInString(h)
 	}
-	for _, row := range rows {
-		for i := range headers {
+	for _, row := range safeRows {
+		for i := range safeHeaders {
 			if i < len(row) {
 				cw := utf8.RuneCountInString(row[i])
 				if cw > colWidths[i] {
@@ -56,11 +67,11 @@ func printTable(w io.Writer, headers []string, rows [][]string, noColor bool) er
 	}
 
 	// Shrink columns if total exceeds terminal width
-	totalWidth := len(headers) * colPadding
+	totalWidth := len(safeHeaders) * colPadding
 	for _, cw := range colWidths {
 		totalWidth += cw
 	}
-	if totalWidth > termWidth && len(headers) > 0 {
+	if totalWidth > termWidth && len(safeHeaders) > 0 {
 		excess := totalWidth - termWidth
 		for excess > 0 {
 			widest := 0
@@ -89,7 +100,7 @@ func printTable(w io.Writer, headers []string, rows [][]string, noColor bool) er
 
 	// Render header
 	var headerParts []string
-	for i, h := range headers {
+	for i, h := range safeHeaders {
 		cell := padOrTruncate(h, colWidths[i])
 		headerParts = append(headerParts, headerStyle.Render(cell))
 	}
@@ -107,9 +118,9 @@ func printTable(w io.Writer, headers []string, rows [][]string, noColor bool) er
 	}
 
 	// Rows
-	for _, row := range rows {
+	for _, row := range safeRows {
 		var parts []string
-		for i := range headers {
+		for i := range safeHeaders {
 			val := ""
 			if i < len(row) {
 				val = row[i]

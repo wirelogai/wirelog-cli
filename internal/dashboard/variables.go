@@ -24,24 +24,20 @@ func ResolveDynamicVariables(ctx context.Context, qc QueryClient, d *Dashboard) 
 		if err != nil {
 			return fmt.Errorf("resolve variable %q options: %w", name, err)
 		}
-		options, err := variableOptionsFromResponse(variable, fromClientResponse(resp))
-		if err != nil {
-			return fmt.Errorf("resolve variable %q options: %w", name, err)
-		}
-		variable.Options = options
+		variable.Options = variableOptionsFromResponse(variable, fromClientResponse(resp))
 		d.Variables[name] = variable
 	}
 	return Validate(d)
 }
 
-func variableOptionsFromResponse(variable Variable, resp *QueryResponse) ([]VariableOption, error) {
+func variableOptionsFromResponse(variable Variable, resp *QueryResponse) []VariableOption {
 	options := append([]VariableOption(nil), variable.Options...)
 	seen := make(map[string]struct{}, len(options))
 	for _, opt := range options {
 		seen[opt.Value] = struct{}{}
 	}
 	if resp == nil || len(resp.Columns) == 0 {
-		return options, nil
+		return options
 	}
 	valueColumn := variable.ValueColumn
 	if valueColumn == "" {
@@ -61,8 +57,10 @@ func variableOptionsFromResponse(variable Variable, resp *QueryResponse) ([]Vari
 		if !ok || value == "" {
 			continue
 		}
+		// Visitors choose these values. The web page skips the ones that can't be
+		// part of a query too.
 		if !optionValueRE.MatchString(value) {
-			return nil, fmt.Errorf("value %q is not safe for a variable option", value)
+			continue
 		}
 		if _, ok = seen[value]; ok {
 			continue
@@ -84,7 +82,7 @@ func variableOptionsFromResponse(variable Variable, resp *QueryResponse) ([]Vari
 		}
 		return dynamicOptions[i].Label < dynamicOptions[j].Label
 	})
-	return append(options, dynamicOptions...), nil
+	return append(options, dynamicOptions...)
 }
 
 func responseColumn(columns []string, wanted string) string {

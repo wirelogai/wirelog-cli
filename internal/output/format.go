@@ -2,11 +2,13 @@
 package output
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"golang.org/x/term"
@@ -53,45 +55,30 @@ func ServerFormat(f Format) string {
 
 // PrintQueryResult renders query results to the writer.
 // For table format, it parses the JSON and renders a styled table.
-// For json/csv/markdown, it writes the raw server response.
+// For json/csv/markdown, it writes the server's response with control characters escaped.
 func PrintQueryResult(w io.Writer, format Format, data []byte, noColor bool) error {
 	switch format {
 	case FormatTable:
 		return printQueryTable(w, data, noColor)
 	case FormatJSON:
-		// Pretty-print the JSON
-		var raw json.RawMessage
-		err := json.Unmarshal(data, &raw)
+		var pretty bytes.Buffer
+		err := json.Indent(&pretty, bytes.TrimSpace(data), "", "  ")
 		if err != nil {
-			// Not valid JSON, write as-is
-			_, writeErr := w.Write(data)
-			return writeErr
+			return fmt.Errorf("decode response: %w", err)
 		}
-		pretty, err := json.MarshalIndent(raw, "", "  ")
-		if err != nil {
-			_, writeErr := w.Write(data)
-			return writeErr
-		}
-		_, err = fmt.Fprintln(w, string(pretty))
-		return err
-	case FormatCSV, FormatMarkdown:
-		// Pass through raw server response
-		_, err := w.Write(data)
-		if err != nil {
-			return err
-		}
-		// Ensure trailing newline
-		if len(data) > 0 && data[len(data)-1] != '\n' {
-			_, err = fmt.Fprintln(w)
-		}
+		_, err = fmt.Fprintln(w, EscapeText(pretty.String()))
 		return err
 	default:
-		_, err := w.Write(data)
+		text := EscapeText(string(data))
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		_, err := io.WriteString(w, text)
 		return err
 	}
 }
 
-// PrintStructured renders non-query data (projects, orgs, health, etc.) in the given format.
+// PrintStructured renders non-query data (projects, health, etc.) in the given format.
 func PrintStructured(w io.Writer, format Format, headers []string, rows [][]string, noColor bool) error {
 	switch format {
 	case FormatTable:
@@ -109,9 +96,7 @@ func PrintStructured(w io.Writer, format Format, headers []string, rows [][]stri
 func PrintSingle(w io.Writer, format Format, data map[string]string, noColor bool) error {
 	switch format {
 	case FormatJSON:
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(data)
+		return PrintRawJSON(w, data)
 	default:
 		return printKeyValue(w, data, noColor)
 	}
@@ -119,9 +104,15 @@ func PrintSingle(w io.Writer, format Format, data map[string]string, noColor boo
 
 // PrintRawJSON prints a pre-formed JSON value with indentation.
 func PrintRawJSON(w io.Writer, v any) error {
-	enc := json.NewEncoder(w)
+	var text strings.Builder
+	enc := json.NewEncoder(&text)
 	enc.SetIndent("", "  ")
-	return enc.Encode(v)
+	err := enc.Encode(v)
+	if err != nil {
+		return fmt.Errorf("encode output: %w", err)
+	}
+	_, err = io.WriteString(w, EscapeText(text.String()))
+	return err
 }
 
 func printStructuredJSON(w io.Writer, headers []string, rows [][]string) error {
@@ -135,25 +126,45 @@ func printStructuredJSON(w io.Writer, headers []string, rows [][]string) error {
 		}
 		result = append(result, obj)
 	}
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(result)
+	return PrintRawJSON(w, result)
+}
+
+var signedNumber = regexp.MustCompile(`^[+-]?\d+(\.\d+)?$`)
+
+// csvText marks a value that a spreadsheet would run as a formula as text, with an
+// apostrophe, as the server does in the results of queries.
+func csvText(s string) string {
+	start := strings.TrimSpace(EscapeText(s))
+	if start == "" || signedNumber.MatchString(start) || !strings.ContainsRune("=+-@＝＋－＠", []rune(start)[0]) {
+		return s
+	}
+	return "'" + s
 }
 
 func printCSV(w io.Writer, headers []string, rows [][]string) error {
-	cw := csv.NewWriter(w)
+	var text strings.Builder
+	cw := csv.NewWriter(&text)
 	err := cw.Write(headers)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		err = cw.Write(row)
+		cells := make([]string, len(row))
+		for i, cell := range row {
+			cells[i] = csvText(cell)
+		}
+		err = cw.Write(cells)
 		if err != nil {
 			return err
 		}
 	}
 	cw.Flush()
-	return cw.Error()
+	err = cw.Error()
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, EscapeText(text.String()))
+	return err
 }
 
 func printQueryTable(w io.Writer, data []byte, noColor bool) error {
@@ -166,9 +177,7 @@ func printQueryTable(w io.Writer, data []byte, noColor bool) error {
 	}
 	err := json.Unmarshal(data, &resp)
 	if err != nil {
-		// Fall back to raw output
-		_, writeErr := w.Write(data)
-		return writeErr
+		return fmt.Errorf("decode table response: %w", err)
 	}
 
 	if len(resp.Rows) == 0 {
@@ -238,19 +247,24 @@ func formatAny(v any) string {
 }
 
 func printKeyValue(w io.Writer, data map[string]string, noColor bool) error {
+	type safeEntry struct {
+		key   string
+		value string
+	}
 	maxKeyLen := 0
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
-		if len(k) > maxKeyLen {
-			maxKeyLen = len(k)
+	entries := make([]safeEntry, 0, len(data))
+	for k, v := range data {
+		safeKey := EscapeTerminal(k)
+		entries = append(entries, safeEntry{key: safeKey, value: EscapeTerminal(v)})
+		if len(safeKey) > maxKeyLen {
+			maxKeyLen = len(safeKey)
 		}
 	}
 
-	for _, k := range keys {
-		label := green(k+":", noColor)
-		padding := strings.Repeat(" ", maxKeyLen-len(k)+1)
-		_, err := fmt.Fprintf(w, "  %s%s%s\n", label, padding, data[k])
+	for _, entry := range entries {
+		label := green(entry.key+":", noColor)
+		padding := strings.Repeat(" ", maxKeyLen-len(entry.key)+1)
+		_, err := fmt.Fprintf(w, "  %s%s%s\n", label, padding, entry.value)
 		if err != nil {
 			return err
 		}

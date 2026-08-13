@@ -3,6 +3,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -42,7 +43,7 @@ var rootCmd = &cobra.Command{
 func init() {
 	pf := rootCmd.PersistentFlags()
 	pf.StringVar(&flagAPIKey, "api-key", "", "API key (overrides WIRELOG_API_KEY)")
-	pf.StringVar(&flagHost, "host", "", "API host (overrides WIRELOG_HOST)")
+	pf.StringVar(&flagHost, "host", "", "WireLog server URL (overrides WIRELOG_HOST)")
 	pf.StringVar(&flagFormat, "format", "auto", "Output format: table, json, csv, markdown")
 	pf.BoolVar(&flagJSON, "json", false, "Shorthand for --format=json")
 	pf.BoolVar(&flagNoColor, "no-color", false, "Disable color output")
@@ -54,7 +55,7 @@ func init() {
 func Execute() {
 	err := rootCmd.Execute()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, output.EscapeText(err.Error()))
 		os.Exit(1)
 	}
 }
@@ -67,19 +68,30 @@ func resolveFormat() output.Format {
 	return output.ResolveFormat(output.Format(flagFormat))
 }
 
+var errNoHost = errors.New("no WireLog server configured. Run 'wl config init', set WIRELOG_HOST, or pass --host")
+
 // newClient creates a configured API client from resolved config.
 func newClient() (*client.Client, error) {
 	cfg := config.Resolve(flagAPIKey, flagHost)
 	if cfg.APIKey == "" {
+		if cfg.BlockedProjectHostKey {
+			return nil, fmt.Errorf("refusing to send an inherited API key to the host in .wirelog.json; configure its api_key or explicitly override both host and key")
+		}
 		return nil, fmt.Errorf("no API key configured. Run 'wl config init' or set WIRELOG_API_KEY")
+	}
+	if cfg.Host == "" {
+		return nil, errNoHost
 	}
 	return client.New(cfg.Host, cfg.APIKey, version, flagTimeout), nil
 }
 
 // newClientNoAuth creates a client that doesn't require an API key.
-func newClientNoAuth() *client.Client {
+func newClientNoAuth() (*client.Client, error) {
 	cfg := config.Resolve(flagAPIKey, flagHost)
-	return client.New(cfg.Host, cfg.APIKey, version, flagTimeout)
+	if cfg.Host == "" {
+		return nil, errNoHost
+	}
+	return client.New(cfg.Host, "", version, flagTimeout), nil
 }
 
 // cmdContext returns a context with the configured timeout.
@@ -90,7 +102,7 @@ func cmdContext() (context.Context, context.CancelFunc) {
 // stderr prints a diagnostic message to stderr (unless --quiet).
 func stderr(format string, args ...any) {
 	if !flagQuiet {
-		fmt.Fprintf(os.Stderr, format+"\n", args...)
+		fmt.Fprintln(os.Stderr, output.EscapeText(fmt.Sprintf(format, args...)))
 	}
 }
 
@@ -98,16 +110,16 @@ func stderr(format string, args ...any) {
 func handleAPIError(err error, operation string) {
 	apiErr, ok := err.(*client.APIError)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error: %s\n", output.EscapeText(err.Error()))
 		return
 	}
 
-	fmt.Fprintf(os.Stderr, "Error: %s\n", apiErr.Message)
+	fmt.Fprintf(os.Stderr, "Error: %s\n", output.EscapeText(apiErr.Message))
 
 	if apiErr.IsAuthError() {
 		fmt.Fprintln(os.Stderr, client.AuthHint(operation))
 	}
 	if apiErr.IsRateLimit() && apiErr.RetryAfter != "" {
-		fmt.Fprintf(os.Stderr, "Rate limited. Retry after %s seconds.\n", apiErr.RetryAfter)
+		fmt.Fprintf(os.Stderr, "Rate limited. Retry after %s seconds.\n", output.EscapeTerminal(apiErr.RetryAfter))
 	}
 }

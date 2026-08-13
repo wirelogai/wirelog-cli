@@ -8,7 +8,8 @@ import (
 	"github.com/wirelogai/wirelog-cli/internal/client"
 )
 
-const defaultConcurrency = 8
+// A server runs two of a project's queries at once.
+const defaultConcurrency = 2
 
 // QueryClient is the subset of the WireLog client used by dashboards.
 type QueryClient interface {

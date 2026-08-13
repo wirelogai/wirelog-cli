@@ -143,6 +143,21 @@ func TestRunQueryListRejectsCSV(t *testing.T) {
 	}
 }
 
+func TestPrintQueryListTablesEscapesQueryHeading(t *testing.T) {
+	var out bytes.Buffer
+	err := printQueryListTables(&out, []queryRunResult{{
+		Query: "* | count\x1b]8;;https://attacker.invalid\x07",
+		Data:  []byte(`{"columns":[],"rows":[],"total":0}`),
+	}}, true)
+	if err != nil {
+		t.Fatalf("print query list table: %v", err)
+	}
+	got := out.String()
+	if strings.Contains(got, "\x1b]8;;") || !strings.Contains(got, `\u001b]8;;`) {
+		t.Fatalf("query heading was not escaped: %q", got)
+	}
+}
+
 func assertQueries(t *testing.T, got, want []string) {
 	t.Helper()
 	if len(got) != len(want) {

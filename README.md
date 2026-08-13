@@ -2,6 +2,8 @@
 
 Headless analytics from your terminal. Events in, insights out.
 
+> **Release copy:** This repository is copied from [`tools/cli`](https://github.com/wirelogai/wirelog/tree/main/tools/cli) in the WireLog repository. Please open issues and pull requests there.
+
 Alternative to PostHog, Amplitude, and Mixpanel — designed for agents first, with dashboards defined as code.
 
 ## Install
@@ -20,7 +22,7 @@ go install github.com/wirelogai/wirelog-cli@latest
 ## Quick Start
 
 ```bash
-# Configure
+# Configure: your WireLog server's URL and a key
 wl config init
 
 # Send events
@@ -30,7 +32,7 @@ wl track signup --user-id u2 --prop-json '{"plan":"pro","seats":5}'
 # Query data
 wl query "* | last 7d | count by event_type"
 wl query "page_view | last 30d | count by day" --format csv
-wl query "themeSwitch | latest event_properties.theme | count by last_value | top 10"
+wl query "theme_changed | latest event_properties.theme | count by last_value | top 10"
 wl query "users | count by user.theme"
 
 # Discover events
@@ -48,13 +50,13 @@ wl dashboard save --file dashboard.yaml --output index.html --mode report
 
 | Command | Description | Key Type |
 |---|---|---|
-| `wl query [dsl] [--query ...]` | Run one query or a query list | `aat_` personal token or `sk_` |
+| `wl query [dsl] [--query ...]` | Run one query or a query list | `aat_` (query) or `sk_` |
 | `wl track <event>` | Send tracking events | `pk_` / `sk_` / `aat_` (track) |
 | `wl identify` | Set user profile properties | `pk_` / `sk_` / `aat_` (track) |
-| `wl inspect [event]` | Discover events and properties | `aat_` personal token or `sk_` |
-| `wl dashboard init\|schema\|validate\|run\|view\|save\|sync` | Create, validate, run, view, export, and sync YAML dashboards | varies |
+| `wl inspect [event]` | Discover events and properties | `aat_` (query) or `sk_` |
+| `wl dashboard init\|schema\|validate\|run\|view\|save\|sync\|delete` | Create, validate, run, view, export, sync, and delete YAML dashboards | varies |
 | `wl project list\|create\|get\|delete\|usage` | Manage projects | `ak_` (admin) |
-| `wl gdpr export\|delete` | GDPR data export/deletion | `sk_` / `aat_` (admin) |
+| `wl gdpr export\|delete` | Export or delete everything stored about a user | `sk_` / `aat_` (admin) |
 | `wl health` | Check API health | none |
 | `wl config init\|set\|get\|list` | Manage CLI configuration | — |
 | `wl version` | Print version | — |
@@ -76,10 +78,17 @@ wl query "* | last 7d | count" --format markdown   # Markdown (LLM-friendly)
 Config file: `~/.config/wirelog/config.json`
 
 Precedence (highest to lowest):
+
 1. `--api-key` / `--host` flags
 2. `WIRELOG_API_KEY` / `WIRELOG_HOST` environment variables
 3. `.wirelog.json` in current directory (project-local)
 4. `~/.config/wirelog/config.json` (global)
+
+A project-local file that changes the host must also contain its own API key,
+or you must explicitly override both values with environment variables or
+flags. The CLI never forwards a global or ambient key to a host selected only
+by repository-local configuration. Unauthenticated commands such as `health`
+never send an API key.
 
 ## Bulk Loading
 
@@ -131,9 +140,10 @@ wl dashboard run --file dashboard.yaml --json      # run every query and print d
 wl dashboard run --file dashboard.yaml --var range=7d --format markdown
 wl dashboard view --file dashboard.yaml --open
 wl dashboard view --file ./dashboards              # sidebar for every .yaml/.yml file
-wl dashboard sync --file dashboard.yaml            # private dashboard with a personal token
-wl dashboard sync --file ./dashboards --visibility project
+wl dashboard sync --file dashboard.yaml            # add or update it in the web UI
+wl dashboard sync --file ./dashboards
 wl dashboard sync --file dashboard.yaml --host https://wirelog.example.com
+wl dashboard delete product-growth                 # the YAML file stays
 wl dashboard save --file dashboard.yaml --output index.html --mode report
 wl dashboard save --file dashboard.yaml --output - --mode report
 ```
@@ -141,14 +151,16 @@ wl dashboard save --file dashboard.yaml --output - --mode report
 Export modes:
 
 - `report`: fixed data, preloaded into the HTML, no key embedded.
-- `interactive`: embeds a query-scoped `aat_` token so date ranges and variables can re-query from the browser. Team members should use their own personal query token, not a shared `sk_`.
+- `interactive`: embeds a query-scoped `aat_` token so date ranges and variables can re-query from the browser. Never embed an `sk_` key.
 
 ```bash
 export WIRELOG_DASHBOARD_TOKEN=aat_xxx
 wl dashboard save --file dashboard.yaml --output index.html --mode interactive --token-env WIRELOG_DASHBOARD_TOKEN
 ```
 
-Interactive exports written to files use `0600` permissions because the HTML contains the token.
+Interactive exports written to files use owner-only permissions because the
+HTML contains the token: `0600` on Unix and a protected current-user DACL on
+Windows.
 
 Agent workflow:
 
@@ -158,14 +170,14 @@ Agent workflow:
 - run data with `wl dashboard run --file dashboard.yaml --json`
 - sync with `wl dashboard sync --file dashboard.yaml`; the authenticated credential selects the project
 
-Add a stable root `id` such as `product-growth`. Synced dashboards appear in the authenticated dashboard workspace, its indented project-sidebar document rail, and its title-adjacent switcher; both controls include every project-visible dashboard and your own personal dashboards. Sync does not create a standalone or public URL. Personal `aat_` tokens need `dashboards` scope and default new dashboards to personal visibility. `--visibility project` shares the dashboard with current project members; use it with a directory sync when teammates should see every file. Later syncs preserve visibility unless the flag is explicit. Identical validated content keeps the current server version. Projects without a visible dashboard show the starter, preview, and sync workflow in the web workspace.
+Add a stable root `id` such as `product-growth`. Synced dashboards appear in the authenticated dashboard workspace, its indented project-sidebar document rail, and its title-adjacent switcher; both controls list every dashboard in the project. Sync does not create a standalone or public URL. `aat_` tokens need `dashboards` scope. The `--visibility` flag only matters to older servers. Identical validated content keeps the current server version. Projects without a dashboard show the starter, preview, and sync workflow in the web workspace.
 
 Dashboards automatically include a normalized `range` date-range control unless they define their own `variables.range`. Use `{{range.stage}}` in queries to insert a full time stage such as `| last 30d`, last month, or a custom start/end range; older `| last {{range}}` templates remain compatible. Other dashboard variables are shared anchors such as `{{platform.fragment}}`.
 When viewing a dashboard directory, add root-level `order: 10` values to control sidebar order; unordered dashboards sort by filename after ordered dashboards.
 Directory dashboards also get stable local routes like `/dashboard/usage.yaml`; extensionless routes like `/dashboard/usage` resolve when unambiguous.
 User lookup dashboards can use submitted `type: input` email variables with named fragments like `{{subject.events_fragment}}` and `{{subject.users_fragment}}`; `*@domain.com` becomes a safe domain equality filter.
 Chart cards can set `options.x`, `options.y`, and `options.series` when a result has multiple plausible columns. Time bucket charts use chronological axes and align multi-series buckets so missing values render as gaps; line and area charts keep the active bucket live and draw its final segment as dashed, with the tooltip marked `partial`. Cards can also set `options.calculate: ratio` to divide the first query by the second query for filtered unit-economics metrics without relying on backend formula support.
-Local dashboards start the first two visible cards immediately, then start the next card in layout order whenever one finishes. One card is returned per request so it paints without waiting for slower neighbors; the local server caps the whole dashboard at four active ClickHouse queries, coalesces identical in-flight queries, and keeps a short, refresh-aware result cache. The refresh button bypasses older cached results while still deduplicating work within that refresh. Interactive exports retain bounded multi-card requests. Cards entering the viewport settle for 400 ms. Required inputs are prompted before any scroll-to-load copy appears, and query rate limits are displayed immediately rather than retried invisibly.
+Local dashboards start the first two visible cards immediately, then start the next card in layout order whenever one finishes. One card is returned per request so it paints without waiting for slower neighbors; the local server runs at most two queries at once, as many as a server runs for one project, coalesces identical in-flight queries, and keeps a short, refresh-aware result cache. The refresh button bypasses older cached results while still deduplicating work within that refresh. Interactive exports retain bounded multi-card requests. Cards entering the viewport settle for 400 ms. Required inputs are prompted before any scroll-to-load copy appears, and query rate limits are displayed immediately rather than retried invisibly.
 
 ## Choices
 

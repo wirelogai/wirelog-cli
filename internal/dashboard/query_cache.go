@@ -17,7 +17,7 @@ const (
 	maxDashboardQueryCacheEntries = 128
 	maxDashboardQueryCacheBytes   = 16 << 20
 	maxDashboardQueryEntryBytes   = 2 << 20
-	maxDashboardQueryConcurrency  = 4
+	maxDashboardQueryConcurrency  = defaultConcurrency
 )
 
 type queryCacheKey struct {

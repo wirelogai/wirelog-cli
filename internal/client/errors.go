@@ -37,7 +37,7 @@ func AuthHint(operation string) string {
 	case "track", "identify":
 		return "This operation requires a public key (pk_), secret key (sk_), or access token (aat_) with track scope."
 	case "admin":
-		return "This operation requires an org admin key (ak_). Find it in your org settings."
+		return "This operation requires the admin key (ak_). Create or rotate it under Settings in the web UI."
 	case "gdpr":
 		return "This operation requires a secret key (sk_) or access token (aat_) with admin scope."
 	default:

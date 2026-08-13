@@ -14,7 +14,7 @@ import (
 	"github.com/wirelogai/wirelog-cli/internal/output"
 )
 
-const defaultQueryConcurrency = 8
+const defaultQueryConcurrency = 2
 
 var (
 	queryLimit       int
@@ -291,7 +291,7 @@ func printQueryListTables(w io.Writer, results []queryRunResult, noColor bool) e
 				return err
 			}
 		}
-		_, err := fmt.Fprintf(w, "Query %d: %s\n", i+1, result.Query)
+		_, err := fmt.Fprintf(w, "Query %d: %s\n", i+1, output.EscapeTerminal(result.Query))
 		if err != nil {
 			return err
 		}
@@ -316,19 +316,13 @@ func printQueryListMarkdown(w io.Writer, results []queryRunResult) error {
 				return err
 			}
 		}
-		_, err := fmt.Fprintf(w, "## Query %d\n\n```wirelog\n%s\n```\n\n", i+1, result.Query)
+		_, err := fmt.Fprintf(w, "## Query %d\n\n```wirelog\n%s\n```\n\n", i+1, output.EscapeText(result.Query))
 		if err != nil {
 			return err
 		}
-		_, err = w.Write(result.Data)
+		err = output.PrintQueryResult(w, output.FormatMarkdown, result.Data, true)
 		if err != nil {
 			return err
-		}
-		if len(result.Data) > 0 && result.Data[len(result.Data)-1] != '\n' {
-			_, err = fmt.Fprintln(w)
-			if err != nil {
-				return err
-			}
 		}
 		printed = true
 	}
@@ -350,7 +344,7 @@ func printQueryListErrors(results []queryRunResult) {
 		if result.Err == nil {
 			continue
 		}
-		fmt.Fprintf(os.Stderr, "Query %d failed: %s\n", i+1, result.Query)
+		fmt.Fprintf(os.Stderr, "Query %d failed: %s\n", i+1, output.EscapeTerminal(result.Query))
 		handleAPIError(result.Err, "query")
 	}
 }

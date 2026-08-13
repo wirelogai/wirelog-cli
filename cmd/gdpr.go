@@ -3,13 +3,16 @@ package cmd
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/wirelogai/wirelog-cli/internal/output"
 )
+
+// exportTimeout is as long as the server takes for an export at most.
+const exportTimeout = 30 * time.Minute
 
 var gdprYes bool
 
@@ -22,7 +25,10 @@ var gdprCmd = &cobra.Command{
 var gdprExportCmd = &cobra.Command{
 	Use:   "export <user-id>",
 	Short: "Export all data for a user (NDJSON)",
-	Long: `Stream all events for a user as NDJSON (one JSON object per line).
+	Long: `Stream everything stored about a user as NDJSON (one JSON object per line).
+"record" says what a line is: "profile", "device", or "event".
+
+It may take up to 30 minutes, unless you set --timeout.
 
 Examples:
   wl gdpr export user123
@@ -34,7 +40,8 @@ Examples:
 var gdprDeleteCmd = &cobra.Command{
 	Use:   "delete <user-id>",
 	Short: "Delete all data for a user (destructive)",
-	Long: `Permanently delete all events and profile data for a user.
+	Long: `Permanently delete a user's events, devices, and profile, and what those
+devices sent before the user was known.
 
 Examples:
   wl gdpr delete user123
@@ -50,7 +57,10 @@ func init() {
 	rootCmd.AddCommand(gdprCmd)
 }
 
-func runGDPRExport(_ *cobra.Command, args []string) error {
+func runGDPRExport(cmd *cobra.Command, args []string) error {
+	if !cmd.Flags().Changed("timeout") {
+		flagTimeout = exportTimeout
+	}
 	c, err := newClient()
 	if err != nil {
 		return err
@@ -66,9 +76,7 @@ func runGDPRExport(_ *cobra.Command, args []string) error {
 	}
 	defer func() { _ = body.Close() }()
 
-	// Stream directly to stdout without buffering the full response
-	_, err = io.Copy(os.Stdout, body)
-	return err
+	return output.CopyText(os.Stdout, body)
 }
 
 func runGDPRDelete(_ *cobra.Command, args []string) error {
@@ -91,7 +99,7 @@ func runGDPRDelete(_ *cobra.Command, args []string) error {
 	ctx, cancel := cmdContext()
 	defer cancel()
 
-	err = c.GDPRDelete(ctx, userID)
+	result, err := c.GDPRDelete(ctx, userID)
 	if err != nil {
 		handleAPIError(err, "gdpr")
 		return err
@@ -99,8 +107,17 @@ func runGDPRDelete(_ *cobra.Command, args []string) error {
 
 	format := resolveFormat()
 	if format == output.FormatJSON {
-		return output.PrintRawJSON(os.Stdout, map[string]any{"status": "deleted", "user_id": userID})
+		return output.PrintRawJSON(os.Stdout, map[string]any{
+			"status": result.Status, "count": result.Count, "message": result.Message, "user_id": userID,
+		})
 	}
-	stderr("Deleted all data for user %s", userID)
+	switch {
+	case result.Message != "":
+		stderr("%s: %s", userID, result.Message)
+	case result.Count == 0:
+		stderr("Nothing is stored for user %s, so nothing was deleted", userID)
+	default:
+		stderr("Deleted all data for user %s (%d records)", userID, result.Count)
+	}
 	return nil
 }

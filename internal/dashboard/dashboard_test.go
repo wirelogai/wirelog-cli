@@ -175,14 +175,14 @@ func TestResolveDynamicVariables(t *testing.T) {
 	d, _, err := Load(strings.NewReader(`version: 1
 title: Test
 variables:
-  function:
-    label: Function
+  plan:
+    label: Plan
     type: select
     default: all
-    query: 'feature | last 90d | count by event_properties.functionName'
-    value_column: functionName
-    label_column: functionName
-    fragment_template: '| where event_properties.functionName = "{{value}}"'
+    query: 'signup | last 90d | count by event_properties.plan'
+    value_column: plan
+    label_column: plan
+    fragment_template: '| where event_properties.plan = "{{value}}"'
     options:
       - label: All
         value: all
@@ -194,16 +194,16 @@ sections:
         title: A
         kind: table
         viz: table
-        query: 'feature {{function.fragment}} | count'
+        query: 'signup {{plan.fragment}} | count'
 `))
 	if err != nil {
 		t.Fatalf("load dashboard: %v", err)
 	}
 	fake := &fakeQueryClient{response: &client.QueryJSONResponse{
-		Columns: []string{"arrayElement(event_properties, 'functionName')", "count"},
+		Columns: []string{"arrayElement(event_properties, 'plan')", "count"},
 		Rows: []map[string]any{
-			{"arrayElement(event_properties, 'functionName')": "web_search", "count": 8},
-			{"arrayElement(event_properties, 'functionName')": "send_email", "count": 10},
+			{"arrayElement(event_properties, 'plan')": "pro", "count": 8},
+			{"arrayElement(event_properties, 'plan')": "free", "count": 10},
 		},
 		Total: 2,
 		Mode:  "aggregate",
@@ -211,18 +211,18 @@ sections:
 	if err = ResolveDynamicVariables(context.Background(), fake, d); err != nil {
 		t.Fatalf("resolve dynamic variables: %v", err)
 	}
-	opts := d.Variables["function"].Options
+	opts := d.Variables["plan"].Options
 	if len(opts) != 3 {
 		t.Fatalf("options length = %d, want 3", len(opts))
 	}
-	if opts[0].Value != "all" || opts[1].Value != "send_email" || opts[2].Value != "web_search" {
-		t.Fatalf("options order = %#v, want all, send_email, web_search", opts)
+	if opts[0].Value != "all" || opts[1].Value != "free" || opts[2].Value != "pro" {
+		t.Fatalf("options order = %#v, want all, free, pro", opts)
 	}
-	got, err := RenderQueryTemplate(d.Sections[0].Cards[0].Query, d, map[string]string{"function": "send_email"})
+	got, err := RenderQueryTemplate(d.Sections[0].Cards[0].Query, d, map[string]string{"plan": "free"})
 	if err != nil {
 		t.Fatalf("render query: %v", err)
 	}
-	want := `feature | where event_properties.functionName = "send_email" | count`
+	want := `signup | where event_properties.plan = "free" | count`
 	if got != want {
 		t.Fatalf("query mismatch\nwant: %s\n got: %s", want, got)
 	}
@@ -362,13 +362,85 @@ func TestInteractiveSaveDoesNotQueryAndUsesPrivateMode(t *testing.T) {
 	if got := fake.calls.Load(); got != 0 {
 		t.Fatalf("interactive export called QueryJSON %d times", got)
 	}
-	info, err := os.Stat(out)
+	requirePrivateFile(t, out)
+}
+
+func TestInteractiveSaveReplacesPermissiveFileWithPrivateMode(t *testing.T) {
+	d, _, err := Load(strings.NewReader(StarterYAML))
 	if err != nil {
-		t.Fatalf("stat output: %v", err)
+		t.Fatalf("load starter: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %v, want 0600", got)
+	out := t.TempDir() + "/interactive.html"
+	err = os.WriteFile(out, []byte("old"), 0o644)
+	if err != nil {
+		t.Fatalf("seed output: %v", err)
 	}
+	err = os.Chmod(out, 0o644)
+	if err != nil {
+		t.Fatalf("set seed permissions: %v", err)
+	}
+
+	err = SaveHTML(context.Background(), nil, d, out, ExportOptions{Mode: ExportInteractive, Token: "aat_private"})
+	if err != nil {
+		t.Fatalf("replace interactive html: %v", err)
+	}
+	requirePrivateFile(t, out)
+}
+
+func TestInteractiveSaveReplacesSymlinkWithoutChangingTarget(t *testing.T) {
+	d, _, err := Load(strings.NewReader(StarterYAML))
+	if err != nil {
+		t.Fatalf("load starter: %v", err)
+	}
+	dir := t.TempDir()
+	victim := dir + "/victim.txt"
+	out := dir + "/interactive.html"
+	err = os.WriteFile(victim, []byte("leave me alone"), 0o644)
+	if err != nil {
+		t.Fatalf("seed victim: %v", err)
+	}
+	err = os.Symlink(victim, out)
+	if err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	err = SaveHTML(context.Background(), nil, d, out, ExportOptions{Mode: ExportInteractive, Token: "aat_private"})
+	if err != nil {
+		t.Fatalf("replace symlink: %v", err)
+	}
+	victimData, err := os.ReadFile(victim)
+	if err != nil {
+		t.Fatalf("read victim: %v", err)
+	}
+	if string(victimData) != "leave me alone" {
+		t.Fatalf("victim changed: %q", victimData)
+	}
+	info, err := os.Lstat(out)
+	if err != nil {
+		t.Fatalf("lstat output: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("output mode = %v, want a regular file", info.Mode())
+	}
+	requirePrivateFile(t, out)
+}
+
+func TestReportSaveUsesPublicModeWhenReplacingFile(t *testing.T) {
+	d, _, err := Load(strings.NewReader(StarterYAML))
+	if err != nil {
+		t.Fatalf("load starter: %v", err)
+	}
+	out := t.TempDir() + "/report.html"
+	err = os.WriteFile(out, []byte("old"), 0o600)
+	if err != nil {
+		t.Fatalf("seed output: %v", err)
+	}
+	fake := &fakeQueryClient{}
+	err = SaveHTML(context.Background(), fake, d, out, ExportOptions{Mode: ExportReport})
+	if err != nil {
+		t.Fatalf("replace report html: %v", err)
+	}
+	requirePublicFile(t, out)
 }
 
 func TestServerSecurity(t *testing.T) {
@@ -501,6 +573,20 @@ func TestServerDashboardRoutes(t *testing.T) {
 			req.Host = "127.0.0.1:7331"
 			rec := httptest.NewRecorder()
 			server.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), server.Token) {
+				t.Fatalf("without the printed address: status = %d", rec.Code)
+			}
+
+			opened := httptest.NewRequest(http.MethodGet, tt.path+"?token="+server.Token, nil)
+			opened.Host = req.Host
+			rec = httptest.NewRecorder()
+			server.Handler().ServeHTTP(rec, opened)
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tt.path {
+				t.Fatalf("printed address: status = %d, location = %q", rec.Code, rec.Header().Get("Location"))
+			}
+			req.AddCookie(rec.Result().Cookies()[0])
+			rec = httptest.NewRecorder()
+			server.Handler().ServeHTTP(rec, req)
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
@@ -569,4 +655,22 @@ func (f *fakeQueryClient) QueryJSON(_ context.Context, _ string, _, _ int) (*cli
 		ElapsedMS: 2,
 		Mode:      "aggregate",
 	}, nil
+}
+
+// One visitor could otherwise stop every use of a dashboard with one event.
+func TestDynamicVariableSkipsUnsafeValues(t *testing.T) {
+	options := variableOptionsFromResponse(
+		Variable{FragmentTemplate: `| where page = "{{value}}"`},
+		&QueryResponse{Columns: []string{"page"}, Rows: []map[string]any{{"page": "/pricing?ref=1"}, {"page": `" or "1" = "1`}, {"page": "/docs"}}},
+	)
+	if len(options) != 1 || options[0].Fragment != `| where page = "/docs"` {
+		t.Fatalf("options = %+v", options)
+	}
+}
+
+func TestLoadRejectsAnchors(t *testing.T) {
+	_, _, err := Load(strings.NewReader("version: 1\ntitle: &t Growth\nsections: []\n"))
+	if err == nil {
+		t.Fatal("an anchor was accepted")
+	}
 }
