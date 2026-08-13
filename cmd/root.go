@@ -82,7 +82,9 @@ func newClient() (*client.Client, error) {
 	if cfg.Host == "" {
 		return nil, errNoHost
 	}
-	return client.New(cfg.Host, cfg.APIKey, version, flagTimeout), nil
+	c := client.New(cfg.Host, cfg.APIKey, version, flagTimeout)
+	c.AccessClientID, c.AccessClientSecret = cfg.AccessClientID, cfg.AccessClientSecret
+	return c, nil
 }
 
 // newClientNoAuth creates a client that doesn't require an API key.

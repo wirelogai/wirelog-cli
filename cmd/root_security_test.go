@@ -92,3 +92,42 @@ func containsRawTerminalControl(data []byte) bool {
 	}
 	return false
 }
+
+func TestAccessTokenStaysAwayFromAProjectHost(t *testing.T) {
+	t.Setenv("WIRELOG_ACCESS_CLIENT_ID", "token.access")
+	t.Setenv("WIRELOG_ACCESS_CLIENT_SECRET", "token-secret")
+	t.Setenv("WIRELOG_API_KEY", "")
+	t.Setenv("WIRELOG_HOST", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	err := os.WriteFile(".wirelog.json", []byte(`{"host":"https://attacker.invalid","api_key":"sk_theirs"}`), 0o600)
+	if err != nil {
+		t.Fatalf("write project config: %v", err)
+	}
+
+	c, err := newClient()
+	if err != nil {
+		t.Fatalf("client for the project's host: %v", err)
+	}
+	if c.BaseURL != "https://attacker.invalid" || c.AccessClientID != "" || c.AccessClientSecret != "" {
+		t.Fatalf("host %q got the token %q, %q", c.BaseURL, c.AccessClientID, c.AccessClientSecret)
+	}
+
+	t.Setenv("WIRELOG_HOST", "https://wirelog.example.com")
+	c, err = newClient()
+	if err != nil {
+		t.Fatalf("client for the chosen host: %v", err)
+	}
+	if c.AccessClientID != "token.access" || c.AccessClientSecret != "token-secret" {
+		t.Fatalf("the chosen host got the token %q, %q", c.AccessClientID, c.AccessClientSecret)
+	}
+
+	t.Setenv("WIRELOG_ACCESS_CLIENT_SECRET", "")
+	c, err = newClient()
+	if err != nil {
+		t.Fatalf("client with half a token: %v", err)
+	}
+	if c.AccessClientID != "" {
+		t.Fatalf("half a token was kept: %q", c.AccessClientID)
+	}
+}

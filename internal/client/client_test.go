@@ -440,3 +440,47 @@ func TestEveryCallRefusesAnEndlessAnswer(t *testing.T) {
 		t.Errorf("health answers of %d and %d bytes, error %v", len(status.Health), len(status.Ready), err)
 	}
 }
+
+func TestAccessTokenGoesOnlyWithTheAPIKey(t *testing.T) {
+	const key, id, secret = "sk_test", "token.access", "token-secret"
+	for _, tt := range []struct {
+		name            string
+		key, id, secret string
+		health          bool
+		want            [3]string
+	}{
+		{name: "with the key", key: key, id: id, secret: secret, want: [3]string{key, id, secret}},
+		{name: "no token", key: key, want: [3]string{key}},
+		{name: "only an ID", key: key, id: id, want: [3]string{key}},
+		{name: "only a secret", key: key, secret: secret, want: [3]string{key}},
+		{name: "no key", id: id, secret: secret},
+		{name: "health", key: key, id: id, secret: secret, health: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				got := [3]string{
+					r.Header.Get("X-API-Key"), r.Header.Get("CF-Access-Client-Id"), r.Header.Get("CF-Access-Client-Secret"),
+				}
+				if got != tt.want {
+					t.Errorf("%s sent %q, want %q", r.URL.Path, got, tt.want)
+				}
+				_, _ = w.Write([]byte("{}"))
+			}))
+			defer srv.Close()
+
+			c := New(srv.URL, tt.key, "test", 5*time.Second)
+			c.AccessClientID, c.AccessClientSecret = tt.id, tt.secret
+			var err error
+			if tt.health {
+				_, err = c.Health(context.Background())
+			} else {
+				_, err = c.QueryJSON(context.Background(), "* | count", 0, 0)
+			}
+			if err != nil || requests == 0 {
+				t.Fatalf("requests = %d, error = %v", requests, err)
+			}
+		})
+	}
+}

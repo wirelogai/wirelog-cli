@@ -38,6 +38,10 @@ type Client struct {
 	APIKey     string
 	HTTPClient *http.Client
 	UserAgent  string
+	// AccessClientID and AccessClientSecret are a Cloudflare Access service token.
+	// Requests that carry the API key send it too.
+	AccessClientID     string
+	AccessClientSecret string
 }
 
 // New creates a new Client.
@@ -542,7 +546,12 @@ func (c *Client) doRawWithAuth(
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if withAuth && c.APIKey != "" {
+		// checkRedirect keeps requests with this header, and so all of these, on their origin.
 		req.Header.Set("X-API-Key", c.APIKey)
+		if c.AccessClientID != "" && c.AccessClientSecret != "" {
+			req.Header.Set("CF-Access-Client-Id", c.AccessClientID)
+			req.Header.Set("CF-Access-Client-Secret", c.AccessClientSecret)
+		}
 	}
 	req.Header.Set("User-Agent", c.UserAgent)
 

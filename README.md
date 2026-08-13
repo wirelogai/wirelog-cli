@@ -90,6 +90,21 @@ flags. The CLI never forwards a global or ambient key to a host selected only
 by repository-local configuration. Unauthenticated commands such as `health`
 never send an API key.
 
+### Cloudflare Access
+
+If your server is behind Cloudflare Access, create a service token there and set
+both halves:
+
+```bash
+export WIRELOG_ACCESS_CLIENT_ID=xxx.access
+export WIRELOG_ACCESS_CLIENT_SECRET=xxx
+```
+
+The CLI sends the token with every request that carries your API key. `health`
+and the connection test in `config init` carry neither, so Access stops them.
+A host that only `.wirelog.json` selects never gets the token: set
+`WIRELOG_HOST` or pass `--host`.
+
 ## Bulk Loading
 
 Pipe JSONL events from files or other programs:

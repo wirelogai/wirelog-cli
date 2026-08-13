@@ -16,6 +16,9 @@ const (
 	envAPIKey = "WIRELOG_API_KEY"
 	envHost   = "WIRELOG_HOST"
 
+	envAccessClientID     = "WIRELOG_ACCESS_CLIENT_ID"
+	envAccessClientSecret = "WIRELOG_ACCESS_CLIENT_SECRET"
+
 	globalDir      = "wirelog"
 	globalFile     = "config.json"
 	projectFile    = ".wirelog.json"
@@ -35,6 +38,8 @@ type Resolved struct {
 	APIKey                string
 	Host                  string
 	Source                string // description of where the api key came from
+	AccessClientID        string // Cloudflare Access service token, empty unless both halves are set
+	AccessClientSecret    string
 	BlockedProjectHostKey bool
 	// ProjectHostOnly says that only .wirelog.json selects this host. That file is
 	// part of a repository, so its host may only receive a key from the same file.
@@ -94,6 +99,12 @@ func Resolve(flagKey, flagHost string) *Resolved {
 		r.BlockedProjectHostKey = r.APIKey != ""
 		r.APIKey = ""
 		r.Source = ""
+	}
+
+	// The same goes for the Access token, even when the repository brings its own API key.
+	id, secret := os.Getenv(envAccessClientID), os.Getenv(envAccessClientSecret)
+	if id != "" && secret != "" && !r.ProjectHostOnly {
+		r.AccessClientID, r.AccessClientSecret = id, secret
 	}
 
 	// Normalize host: strip trailing slash
